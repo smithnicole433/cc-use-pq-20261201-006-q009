@@ -161,3 +161,54 @@ CREATE TABLE IF NOT EXISTS intake (
     UNIQUE(site, member_id),
     FOREIGN KEY(member_id, site) REFERENCES registration(member_id, site)
 ) STRICT;
+
+CREATE TABLE IF NOT EXISTS inquiry (
+    inquiry_id TEXT PRIMARY KEY,
+    site TEXT NOT NULL REFERENCES site(code),
+    terminal_id TEXT NOT NULL,
+    receipt TEXT NOT NULL,
+    member_id TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'open' CHECK(state IN ('open', 'delivered')),
+    opened_by TEXT NOT NULL REFERENCES staff(username),
+    handler TEXT NOT NULL REFERENCES staff(username),
+    opened_at INTEGER NOT NULL,
+    deadline INTEGER NOT NULL,
+    delivered_at INTEGER,
+    manifest_digest TEXT
+) STRICT;
+
+CREATE UNIQUE INDEX IF NOT EXISTS inquiry_one_per_seat ON inquiry(site, terminal_id, receipt);
+CREATE INDEX IF NOT EXISTS inquiry_by_site ON inquiry(site, state, inquiry_id);
+CREATE INDEX IF NOT EXISTS inquiry_by_handler ON inquiry(handler, state);
+
+CREATE TABLE IF NOT EXISTS inquiry_finding (
+    inquiry_id TEXT PRIMARY KEY REFERENCES inquiry(inquiry_id),
+    category TEXT NOT NULL CHECK(category IN (
+        'signed_out', 'timeout', 'staff_handoff', 'remote_credential', 'other'
+    )),
+    seat_reason TEXT NOT NULL,
+    explanation TEXT NOT NULL,
+    recorded_by TEXT NOT NULL REFERENCES staff(username),
+    recorded_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS inquiry_material (
+    material_id TEXT PRIMARY KEY,
+    inquiry_id TEXT NOT NULL REFERENCES inquiry(inquiry_id),
+    kind TEXT NOT NULL CHECK(kind IN ('evidence', 'finding', 'note', 'supplemental')),
+    content TEXT NOT NULL,
+    digest TEXT NOT NULL,
+    created_by TEXT NOT NULL REFERENCES staff(username),
+    created_at INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS material_by_inquiry ON inquiry_material(inquiry_id, created_at, material_id);
+
+CREATE TABLE IF NOT EXISTS inquiry_delivery (
+    inquiry_id TEXT PRIMARY KEY REFERENCES inquiry(inquiry_id),
+    delivered_by TEXT NOT NULL REFERENCES staff(username),
+    manifest TEXT NOT NULL,
+    manifest_digest TEXT NOT NULL,
+    delivered_at INTEGER NOT NULL
+) STRICT;

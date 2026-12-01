@@ -23,7 +23,10 @@ def verify_snapshot(db: sqlite3.Connection) -> dict:
     if db.execute("PRAGMA foreign_key_check").fetchone() is not None:
         raise RuntimeError("数据库存在丢失的引用")
     counts = {}
-    for table in ("site", "staff", "member", "registration", "terminal", "permit", "intake", "audit"):
+    for table in (
+        "site", "staff", "member", "registration", "terminal", "permit", "intake", "audit",
+        "inquiry", "inquiry_finding", "inquiry_material", "inquiry_delivery",
+    ):
         counts[table] = db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
     return counts
 

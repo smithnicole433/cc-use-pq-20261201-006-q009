@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable
 
-from . import audit, desk, directory, intake, interventions, protocol as p, sessions, signin, throttle
+from . import audit, desk, directory, inquiry, intake, interventions, protocol as p, sessions, signin, throttle
 from .storage import Store, Transaction
 
 AUTH_STAFF = "staff"
@@ -45,6 +45,9 @@ AFTER_ID = p.OptionalField(p.ID, "")
 AFTER_SITE = p.OptionalField(p.SITE, "")
 SEQUENCE = p.number(0, 2 ** 63 - 1)
 PERMIT_STATE = p.option("submitted", "approved", "collected", "cancelled", "expired")
+INQUIRY_STATE = p.option("open", "delivered")
+NOTE_STAGE = p.option("at_time", "later")
+FINDING_CATEGORY = p.option("signed_out", "timeout", "staff_handoff", "remote_credential", "other")
 
 
 def register_staff(
@@ -236,6 +239,44 @@ OPERATIONS = {
     "maintenance/sweep": Operation(AUTH_STAFF, sweep, {
         "batch": p.OptionalField(p.number(1, 500), 100),
     }),
+    "inquiries/open": Operation(AUTH_STAFF, inquiry.open_inquiry, {
+        "site": p.SITE,
+        "terminal_id": p.ID,
+        "receipt": p.ID,
+        "summary": p.REASON,
+    }, 201),
+    "inquiries/list": Operation(AUTH_STAFF, inquiry.list_inquiries, {
+        "site": p.SITE,
+        "after": AFTER_ID,
+        "limit": PAGE_SIZE,
+        "state": p.OptionalField(INQUIRY_STATE, None),
+    }),
+    "inquiries/detail": Operation(AUTH_STAFF, inquiry.detail, {
+        "inquiry_id": p.ID,
+    }),
+    "inquiries/finding": Operation(AUTH_STAFF, inquiry.record_finding, {
+        "inquiry_id": p.ID,
+        "category": FINDING_CATEGORY,
+        "explanation": p.REASON,
+    }),
+    "inquiries/note": Operation(AUTH_STAFF, inquiry.append_note, {
+        "inquiry_id": p.ID,
+        "text": p.REASON,
+        "stage": NOTE_STAGE,
+    }),
+    "inquiries/handover": Operation(AUTH_STAFF, inquiry.handover, {
+        "inquiry_id": p.ID,
+        "to_username": p.USERNAME,
+        "note": p.REASON,
+    }),
+    "inquiries/deliver": Operation(AUTH_STAFF, inquiry.deliver, {
+        "inquiry_id": p.ID,
+        "summary": p.REASON,
+    }),
+    "inquiries/material": Operation(AUTH_STAFF, inquiry.download, {
+        "inquiry_id": p.ID,
+        "material_id": p.ID,
+    }),
 }
 
 
@@ -254,7 +295,11 @@ class Service:
                 return operation.status, operation.handler(tx, **payload)
             if operation.auth == AUTH_STAFF:
                 actor = sessions.staff_actor(tx, credentials.staff)
-                return operation.status, operation.handler(tx, actor, **payload)
+                try:
+                    return operation.status, operation.handler(tx, actor, **payload)
+                except p.CommittedDenial as done:
+                    # 业务改动已随事务提交，仅当前身份失去继续访问权。
+                    return operation.status, done.result
             terminal = sessions.terminal_actor(tx, credentials.terminal)
             if operation.auth == AUTH_SEAT:
                 return operation.status, operation.handler(tx, terminal, credentials.member, **payload)

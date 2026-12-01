@@ -135,6 +135,54 @@ class WireAndScope(DeskCase):
         replacement, _ = self.login(a, member)
         self.assertEqual(replacement.call("member/profile")["site"], SITE)
 
+    def test_inquiry_flow_over_http_keeps_scope_and_no_store_headers(self):
+        spec, device = self.terminal()
+        member = self.activate(spec, device)
+        seat, _ = self.login(device, member)
+        seat.call("member/logout")
+        with self.lab.store.transaction() as tx:
+            receipt = tx.one(
+                "SELECT receipt FROM member_session WHERE terminal_id=?",
+                (spec["terminal_id"],),
+            )["receipt"]
+        payload = {
+            "site": SITE, "terminal_id": spec["terminal_id"],
+            "receipt": receipt, "summary": "线路上受理身份争议",
+        }
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + self.review.credentials.staff,
+        }
+        status, response_headers, body = self.raw(
+            "/v1/inquiries/open", json.dumps(payload).encode("utf-8"), headers,
+        )
+        self.assertEqual(201, status)
+        self.assertEqual("no-store", response_headers["Cache-Control"])
+        inquiry_id = body["inquiry_id"]
+        # 无工作人员凭据时线路请求被统一拒绝，不泄露工单是否存在。
+        unauth, _, denied = self.raw(
+            "/v1/inquiries/detail",
+            json.dumps({"inquiry_id": inquiry_id}).encode("utf-8"),
+            {"Content-Type": "application/json"},
+        )
+        self.assertEqual(401, unauth)
+        self.assertEqual("identity_unavailable", denied["error"]["code"])
+        # 经办员无权受理查证工单。
+        self.error(
+            "outside_scope", self.clerk, "inquiries/detail", inquiry_id=inquiry_id,
+        )
+        detail = self.review.call("inquiries/detail", inquiry_id=inquiry_id)
+        evidence = [m for m in detail["materials"] if m["kind"] == "evidence"][0]
+        material = self.review.call(
+            "inquiries/material", inquiry_id=inquiry_id, material_id=evidence["material_id"],
+        )
+        self.assertTrue(material["digest_matches"])
+        self.assertEqual(member["member_id"], material["content"]["bound_seat"]["member_id"])
+        delivered = self.review.call(
+            "inquiries/deliver", inquiry_id=inquiry_id, summary="线路交付",
+        )
+        self.assertEqual("delivered", delivered["state"])
+
 
 class ArchiveProtection(DeskCase):
     def prepared(self):

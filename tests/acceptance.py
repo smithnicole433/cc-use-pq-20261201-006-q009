@@ -81,12 +81,113 @@ def exercise(api: Client, fixture: dict) -> dict:
     denied(new_seat, "member/profile")
     events = reviewer.call("audit/list", subject=member["member_id"], site=SITE)["events"]
     check(events[-1]["detail"].get("reason") == "credential_changed", "源教学点无补发退出记录")
+    inquiry_result = inquiry_flow(api, fixture, source, member, other)
     return {
         "same_name_badges_distinct": True,
         "prior_seat_ended_after_pickup": True,
         "pickup_code_replay_denied": True,
         "new_site_login_and_logout": True,
         "source_audit_events": [event["action"] for event in events],
+        **inquiry_result,
+    }
+
+
+def inquiry_flow(api: Client, fixture: dict, source: dict, member: dict, other: dict) -> dict:
+    """端到端核验：开立、接办、交付身份查证工单。
+
+    receipt 在席位占用期间即可由复核员通过 terminals/status 取得，
+    这是现场受理争议的现实入口；退席后该 receipt 仍可绑定工单。
+    """
+    owner = api.as_staff(Lab.login(api, "owner"))
+    reviewer = api.as_staff(Lab.login(api, "review01"))
+    clerk = api.as_staff(Lab.login(api, "clerk01"))
+    device = api.at_terminal(source["terminal_secret"])
+    seat = sign_in(device, member, NEXT_PIN)
+    occupied = reviewer.call(
+        "terminals/status", site=SITE, terminal_id=source["terminal_id"],
+    )
+    check(occupied["occupied"], "占用状态应可见")
+    receipt = occupied["seat"]["receipt"]
+    seat.call("member/logout")
+    # 经办员无权受理查证。
+    try:
+        clerk.call("inquiries/list", site=SITE)
+    except Problem as error:
+        check(error.code == "outside_scope", "经办员可越权访问查证工单")
+    else:
+        raise RuntimeError("经办员越权访问查证工单")
+    # 猜测 receipt 只能得到 not_found，不泄露任何记录。
+    try:
+        reviewer.call(
+            "inquiries/open", site=SITE, terminal_id=source["terminal_id"],
+            receipt="0" * 32, summary="探测不存在的席位",
+        )
+    except Problem as error:
+        check(error.code == "not_found", "工单未校验席位归属")
+    else:
+        raise RuntimeError("工单可绑定不存在的席位")
+    ticket = reviewer.call(
+        "inquiries/open", site=SITE, terminal_id=source["terminal_id"],
+        receipt=receipt, summary="学员对退席归属提出异议",
+    )
+    check(ticket["state"] == "open", "新工单应为办理中")
+    # 重复开立被拒绝且不回传工单编号。
+    try:
+        reviewer.call(
+            "inquiries/open", site=SITE, terminal_id=source["terminal_id"],
+            receipt=receipt, summary="重复开立",
+        )
+    except Problem as error:
+        check(error.code == "inquiry_exists", "重复开立未被拦截")
+        check(ticket["inquiry_id"] not in error.message, "重复开立泄露工单编号")
+    else:
+        raise RuntimeError("同一席位可重复开工单")
+    detail = reviewer.call("inquiries/detail", inquiry_id=ticket["inquiry_id"])
+    evidence_meta = [m for m in detail["materials"] if m["kind"] == "evidence"][0]
+    evidence = reviewer.call(
+        "inquiries/material", inquiry_id=ticket["inquiry_id"],
+        material_id=evidence_meta["material_id"],
+    )
+    check(evidence["digest_matches"], "受理证据摘要无法重现")
+    check(
+        evidence["content"]["bound_seat"]["member_id"] == member["member_id"],
+        "工单席位归属错误",
+    )
+    reviewer.call(
+        "inquiries/finding", inquiry_id=ticket["inquiry_id"], category="signed_out",
+        explanation="学员本人在终端现场签退",
+    )
+    # 接班人接办。
+    owner.call("staff/create", username="review02", name="复核员丁", password="sample reviewer phrase 4")
+    owner.call("staff/assign", username="review02", site=SITE, role="reviewer")
+    handed = reviewer.call(
+        "inquiries/handover", inquiry_id=ticket["inquiry_id"],
+        to_username="review02", note="交班给下一值班组",
+    )
+    check(handed["handler"] == "review02", "移交后承办人未更新")
+    try:
+        reviewer.call("inquiries/detail", inquiry_id=ticket["inquiry_id"])
+    except Problem as error:
+        check(error.code == "outside_scope", "原承办人移交后仍可访问")
+    else:
+        raise RuntimeError("原承办人移交后仍可访问工单")
+    successor = api.as_staff(api.call(
+        "staff/login", username="review02", password="sample reviewer phrase 4",
+    )["staff_session"])
+    delivered = successor.call(
+        "inquiries/deliver", inquiry_id=ticket["inquiry_id"], summary="查证结论交付",
+    )
+    check(delivered["state"] == "delivered", "工单未进入交付状态")
+    replay = successor.call(
+        "inquiries/material", inquiry_id=ticket["inquiry_id"],
+        material_id=evidence_meta["material_id"],
+    )
+    check(replay["digest"] == evidence_meta["digest"], "交付后历史凭证摘要变化")
+    return {
+        "inquiry_opened_and_bound": True,
+        "evidence_reproducible": True,
+        "handover_revokes_previous_handler": True,
+        "delivered_history_verifiable": True,
     }
 
 

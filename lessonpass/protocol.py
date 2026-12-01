@@ -25,6 +25,14 @@ class Denied(Problem):
     """保存拒绝结果及其业务状态。"""
 
 
+class CommittedDenial(Denied):
+    """事务改动已提交，但当前身份随即失去继续访问的资格。"""
+
+    def __init__(self, status: int, code: str, message: str, result: dict):
+        super().__init__(status, code, message)
+        self.result = result
+
+
 def invalid(message: str) -> Problem:
     return Problem(400, "invalid_request", message)
 
